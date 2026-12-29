@@ -47,7 +47,6 @@ SVG_ICONS: Dict[str, str] = {
     "tv_trash": '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 24 24" fill="none" stroke="#949BA4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
 }
 
-# أيقونات روابط CDN (الروم والتاج) ليتم رفعها تلقائياً كإيموجيات للتطبيق
 CDN_ICONS: Dict[str, str] = {
     "tv_room": "https://cdn.discordapp.com/emojis/1583104199980355805.webp?size=96",
     "tv_crown": "https://cdn.discordapp.com/emojis/1583104197794996305.webp?size=96",
@@ -354,7 +353,7 @@ async def validate_room(
 
 
 # =========================================================
-# القائمة 1: Change the look of your room
+# القوائم الثلاث (Components v2)
 # =========================================================
 class LookSelect(discord.ui.Select):
     def __init__(self, bot: "TempVoiceBot"):
@@ -377,7 +376,6 @@ class LookSelect(discord.ui.Select):
             max_values=1,
             options=options,
             custom_id="tv_select_look",
-            row=0,
         )
 
     async def callback(self, interaction: discord.Interaction):
@@ -392,35 +390,27 @@ class LookSelect(discord.ui.Select):
         if choice == "lock":
             await channel.set_permissions(guild.default_role, connect=False)
             await interaction.response.send_message("Room is now **locked**.", ephemeral=True)
-
         elif choice == "open":
             await channel.set_permissions(guild.default_role, connect=True)
             await interaction.response.send_message("Room is now **open**.", ephemeral=True)
-
         elif choice == "hide":
             await channel.set_permissions(guild.default_role, view_channel=False)
             await interaction.response.send_message("Room is now **hidden**.", ephemeral=True)
-
         elif choice == "show":
             await channel.set_permissions(guild.default_role, view_channel=True)
             await interaction.response.send_message("Room is now **visible**.", ephemeral=True)
-
         elif choice == "rename":
             await interaction.response.send_modal(RenameModal(channel, state))
-
         elif choice == "limit":
             await interaction.response.send_modal(LimitModal(channel))
-
         elif choice == "region":
             await interaction.response.send_message("Select a voice region:", view=RegionView(channel), ephemeral=True)
-
         elif choice == "ptt":
             current = channel.overwrites_for(guild.default_role).use_voice_activation
             new_vad = False if (current is None or current is True) else True
             await channel.set_permissions(guild.default_role, use_voice_activation=new_vad)
             state_txt = "ON (Forced)" if not new_vad else "OFF (Voice Activity Allowed)"
             await interaction.response.send_message(f"Push To Talk is now **{state_txt}**.", ephemeral=True)
-
         elif choice == "music":
             moved = False
             for m in guild.members:
@@ -441,9 +431,6 @@ class LookSelect(discord.ui.Select):
                 )
 
 
-# =========================================================
-# القائمة 2: Change access to your room
-# =========================================================
 class AccessSelect(discord.ui.Select):
     def __init__(self, bot: "TempVoiceBot"):
         self.bot = bot
@@ -464,7 +451,6 @@ class AccessSelect(discord.ui.Select):
             max_values=1,
             options=options,
             custom_id="tv_select_access",
-            row=1,
         )
 
     async def callback(self, interaction: discord.Interaction):
@@ -496,9 +482,6 @@ class AccessSelect(discord.ui.Select):
         )
 
 
-# =========================================================
-# القائمة 3: Manage your room chat
-# =========================================================
 class ChatSelect(discord.ui.Select):
     def __init__(self, bot: "TempVoiceBot"):
         self.bot = bot
@@ -516,7 +499,6 @@ class ChatSelect(discord.ui.Select):
             max_values=1,
             options=options,
             custom_id="tv_select_chat",
-            row=2,
         )
 
     async def callback(self, interaction: discord.Interaction):
@@ -532,12 +514,10 @@ class ChatSelect(discord.ui.Select):
             await interaction.response.send_message(
                 "Choose a member:", view=MemberActionView(self.bot, channel, state, choice), ephemeral=True
             )
-
         elif choice == "chat_open":
             state.chat_locked = False
             await channel.set_permissions(guild.default_role, send_messages=True)
             await interaction.response.send_message("Room chat is now **open** for everyone.", ephemeral=True)
-
         elif choice == "chat_lock":
             state.chat_locked = True
             await channel.set_permissions(guild.default_role, send_messages=False)
@@ -551,7 +531,6 @@ class ChatSelect(discord.ui.Select):
             await interaction.response.send_message(
                 "Room chat is now **locked** (owner & trusted only).", ephemeral=True
             )
-
         elif choice == "chat_clear":
             state.auto_clear = not state.auto_clear
             status = "ON (messages auto-delete after 10s)" if state.auto_clear else "OFF"
@@ -560,24 +539,16 @@ class ChatSelect(discord.ui.Select):
             )
 
 
-# =========================================================
-# اللوحة الكاملة
-# =========================================================
-class TempVoicePanelView(discord.ui.View):
+class ReportVandalismButton(discord.ui.Button):
     def __init__(self, bot: "TempVoiceBot"):
-        super().__init__(timeout=None)
         self.bot = bot
-        self.add_item(LookSelect(bot))
-        self.add_item(AccessSelect(bot))
-        self.add_item(ChatSelect(bot))
+        super().__init__(
+            label="Report Vandalism",
+            style=discord.ButtonStyle.secondary,
+            custom_id="tv_report_vandalism",
+        )
 
-    @discord.ui.button(
-        label="Report Vandalism",
-        style=discord.ButtonStyle.secondary,
-        custom_id="tv_report_vandalism",
-        row=3,
-    )
-    async def report_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def callback(self, interaction: discord.Interaction):
         member = interaction.user
         if not isinstance(member, discord.Member) or not member.voice or not member.voice.channel:
             await interaction.response.send_message(
@@ -591,6 +562,46 @@ class TempVoicePanelView(discord.ui.View):
             )
             return
         await interaction.response.send_modal(ReportModal(self.bot, channel))
+
+
+# =========================================================
+# لوحة Components v2 (LayoutView)
+# =========================================================
+class TempVoiceLayoutView(discord.ui.LayoutView):
+    def __init__(self, bot: "TempVoiceBot", hub_mention: str, guild_icon_url: Optional[str] = None):
+        super().__init__(timeout=None)
+        self.bot = bot
+
+        header_text = discord.ui.TextDisplay(
+            "## Your Voice Room\n"
+            "Welcome to the temporary, if you want to edit your room "
+            "details pick what you need from the options below.\n"
+            f"Join {hub_mention} to create your room, then control it from here."
+        )
+
+        if guild_icon_url:
+            header_section = discord.ui.Section(
+                header_text,
+                accessory=discord.ui.Thumbnail(media=guild_icon_url),
+            )
+            container_items = [header_section]
+        else:
+            container_items = [header_text]
+
+        container_items.extend([
+            discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+            discord.ui.TextDisplay(
+                "### Room Commands\n"
+                "Use the room controls or member controls below to manage your room."
+            ),
+            discord.ui.ActionRow(LookSelect(bot)),
+            discord.ui.ActionRow(AccessSelect(bot)),
+            discord.ui.ActionRow(ChatSelect(bot)),
+            discord.ui.ActionRow(ReportVandalismButton(bot)),
+        ])
+
+        container = discord.ui.Container(*container_items, accent_color=0x2B2D31)
+        self.add_item(container)
 
 
 class TempVoiceBot(commands.Bot):
@@ -618,7 +629,6 @@ class TempVoiceBot(commands.Bot):
 
         by_name = {e.name: e for e in existing}
 
-        # 1. رفع أيقونات SVG
         for name, svg_code in SVG_ICONS.items():
             if name in by_name:
                 self.emoji_objects[name] = by_name[name]
@@ -633,7 +643,6 @@ class TempVoiceBot(commands.Bot):
             except Exception as exc:
                 print(f"Failed to sync SVG emoji '{name}': {exc}")
 
-        # 2. تحميل ورفع أيقونات CDN (الروم والتاج)
         async with aiohttp.ClientSession() as session:
             for name, url in CDN_ICONS.items():
                 if name in by_name:
@@ -687,36 +696,12 @@ class TempVoiceBot(commands.Bot):
         else:
             embed.set_author(name="Room created")
 
-        embed.add_field(
-            name="Owner",
-            value=f"{member.mention}\n`{member.name} • {member.id}`",
-            inline=False,
-        )
-        embed.add_field(
-            name="Voice Channel",
-            value=f"{temp_channel.mention}\n`{temp_channel.name} • {temp_channel.id}`",
-            inline=False,
-        )
-        embed.add_field(
-            name="Category",
-            value=cat_text,
-            inline=False,
-        )
-        embed.add_field(
-            name="Created From",
-            value=f"{hub_channel.mention}\n`{hub_channel.name} • {hub_channel.id}`",
-            inline=False,
-        )
-        embed.add_field(
-            name="Initial Limit",
-            value=f"`{limit_str}`",
-            inline=False,
-        )
-        embed.add_field(
-            name="Time",
-            value=f"<t:{now_ts}:F>\n<t:{now_ts}:R>",
-            inline=False,
-        )
+        embed.add_field(name="Owner", value=f"{member.mention}\n`{member.name} • {member.id}`", inline=False)
+        embed.add_field(name="Voice Channel", value=f"{temp_channel.mention}\n`{temp_channel.name} • {temp_channel.id}`", inline=False)
+        embed.add_field(name="Category", value=cat_text, inline=False)
+        embed.add_field(name="Created From", value=f"{hub_channel.mention}\n`{hub_channel.name} • {hub_channel.id}`", inline=False)
+        embed.add_field(name="Initial Limit", value=f"`{limit_str}`", inline=False)
+        embed.add_field(name="Time", value=f"<t:{now_ts}:F>\n<t:{now_ts}:R>", inline=False)
         embed.set_footer(text=f"Room ID: {temp_channel.id}")
 
         try:
@@ -764,7 +749,9 @@ class TempVoiceBot(commands.Bot):
 
     async def setup_hook(self):
         await self.sync_application_emojis()
-        self.add_view(TempVoicePanelView(self))
+        hub_id = int(self.config.get("hub_channel_id", 0))
+        hub_mention = f"<#{hub_id}>" if hub_id else "#hub"
+        self.add_view(TempVoiceLayoutView(self, hub_mention=hub_mention))
         await self.tree.sync()
 
     async def on_ready(self):
@@ -792,26 +779,12 @@ async def setup_voice(
     save_config(bot.config)
 
     guild = interaction.guild
-    embed = discord.Embed(
-        title="Your Voice Room",
-        description=(
-            "Welcome to the temporary voice system. If you want to edit your room details, "
-            "pick what you need from the options below.\n\n"
-            f"Join {hub_channel.mention} to create your room, then control it from here."
-        ),
-        color=0x2B2D31,
-    )
-    embed.add_field(
-        name="Room Commands",
-        value="Use the room controls or member controls below to manage your room.",
-        inline=False,
-    )
-    if guild:
-        if guild.icon:
-            embed.set_thumbnail(url=guild.icon.url)
-        embed.set_footer(text=guild.name)
+    room_em = bot.em_str("tv_room", "")
+    hub_mention = f"{room_em} {hub_channel.mention}".strip()
+    icon_url = guild.icon.url if (guild and guild.icon) else None
 
-    await interaction.response.send_message(embed=embed, view=TempVoicePanelView(bot))
+    view = TempVoiceLayoutView(bot, hub_mention=hub_mention, guild_icon_url=icon_url)
+    await interaction.response.send_message(view=view)
 
 
 @bot.event
@@ -837,7 +810,6 @@ async def on_voice_state_update(
 ):
     hub_id = int(bot.config.get("hub_channel_id", 0))
 
-    # إنشاء روم مؤقت عند دخول الهب
     if after.channel and after.channel.id == hub_id:
         guild = member.guild
         cat_id = int(bot.config.get("category_id", 0))
@@ -856,11 +828,8 @@ async def on_voice_state_update(
         )
         bot.rooms[temp_channel.id] = RoomState(owner_id=member.id, room_name=room_name)
         await member.move_to(temp_channel)
-
-        # إرسال لوق الإنشاء
         await bot.send_create_log(guild, member, temp_channel, after.channel)
 
-    # حذف الروم المؤقت وإرسال لوق الحذف
     if before.channel and before.channel.id in bot.rooms:
         if len(before.channel.members) == 0:
             state = bot.rooms.pop(before.channel.id, None)
