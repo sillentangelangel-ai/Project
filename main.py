@@ -1,6 +1,8 @@
 import asyncio
 import json
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Dict, Optional
 
 import cairosvg
@@ -9,7 +11,7 @@ from discord.ext import commands
 
 CONFIG_FILE = "voice_config.json"
 
-# أكواد الـ SVG التسعة التي أرسلتها بالضبط
+# أكواد الـ SVG التسعة من Lucide بلون رمادي متناسق مع واجهة ديسكورد
 SVG_ICONS: Dict[str, str] = {
     "tv_lock": '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 24 24" fill="none" stroke="#949BA4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="16" r="1"/><rect x="3" y="10" width="18" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/></svg>',
     "tv_open": '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 24 24" fill="none" stroke="#949BA4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="16" r="1"/><rect width="18" height="12" x="3" y="10" rx="2"/><path d="M7 10V7a5 5 0 0 1 9.33-2.5"/></svg>',
@@ -28,6 +30,23 @@ DEFAULT_CONFIG = {
     "temp_name_format": "🔊 {user}",
     "emojis": {},
 }
+
+
+# --- خادم HTTP خفيف لمنفذ Render Web Service ---
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def log_message(self, format, *args):
+        return
+
+
+def start_health_server():
+    port = int(os.getenv("PORT", "10000"))
+    server = HTTPServer(("0.0.0.0", port), HealthHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
 def load_config() -> dict:
@@ -121,7 +140,7 @@ class RegionView(discord.ui.View):
         self.add_item(RegionSelect(channel))
 
 
-# --- القائمة المنسدلة الرئيسية (مطابقة للصورة) ---
+# --- القائمة المنسدلة الرئيسية ---
 class RoomControlSelect(discord.ui.Select):
     def __init__(self, bot: "TempVoiceBot"):
         self.bot = bot
@@ -250,7 +269,6 @@ class RoomControlSelect(discord.ui.Select):
 
         elif choice == "ptt":
             current = channel.overwrites_for(guild.default_role).use_voice_activation
-            # إذا كانت None أو True نخليها False (إجبار Push to Talk)، والعكس
             new_vad = False if (current is None or current is True) else True
             await channel.set_permissions(guild.default_role, use_voice_activation=new_vad)
             state = "ON (Forced)" if not new_vad else "OFF (Voice Activity Allowed)"
@@ -259,10 +277,9 @@ class RoomControlSelect(discord.ui.Select):
             )
 
         elif choice == "music":
-            # البحث عن أي بوت موجود في السيرفر داخل روم صوتي فاضي أو متاح ونقله
             moved = False
             for m in guild.members:
-                if m.bot and m.id != self.bot.user.id:
+                if m.bot and self.bot.user and m.id != self.bot.user.id:
                     if m.voice and m.voice.channel and len(m.voice.channel.members) == 1:
                         try:
                             await m.move_to(channel)
@@ -291,14 +308,20 @@ class TempVoiceBot(commands.Bot):
         intents.guilds = True
         intents.members = True
         intents.voice_states = True
-        super().__init__(command_prefix="!", intents=intents)
+        intents.message_content = True
+        super().__init__(command_prefix="-", intents=intents)
         self.config = load_config()
         self.temp_owners: Dict[int, int] = {}
         self.emoji_objects: Dict[str, discord.Emoji] = {}
 
     async def sync_application_emojis(self):
         """يرفع أيقونات الـ SVG تلقائياً كـ Application Emojis على البوت."""
-        existing = await self.fetch_application_emojis()
+        try:
+            existing = await self.fetch_application_emojis()
+        except Exception as exc:
+            print(f"⚠️ Could not fetch application emojis: {exc}")
+            return
+
         by_name = {e.name: e for e in existing}
 
         for name, svg_code in SVG_ICONS.items():
@@ -307,14 +330,17 @@ class TempVoiceBot(commands.Bot):
                 self.config["emojis"][name] = str(by_name[name])
                 continue
 
-            png_bytes = cairosvg.svg2png(bytestring=svg_code.encode("utf-8"))
-            created = await self.create_application_emoji(name=name, image=png_bytes)
-            self.emoji_objects[name] = created
-            self.config["emojis"][name] = str(created)
-            await asyncio.sleep(0.5)
+            try:
+                png_bytes = cairosvg.svg2png(bytestring=svg_code.encode("utf-8"))
+                created = await self.create_application_emoji(name=name, image=png_bytes)
+                self.emoji_objects[name] = created
+                self.config["emojis"][name] = str(created)
+                await asyncio.sleep(0.5)
+            except Exception as exc:
+                print(f"⚠️ Failed to sync emoji '{name}': {exc}")
 
         save_config(self.config)
-        print("✅ All 9 Lucide icons synced as Application Emojis!")
+        print("✅ Application emoji sync finished.")
 
     async def setup_hook(self):
         await self.sync_application_emojis()
@@ -370,7 +396,6 @@ async def on_voice_state_update(
             name=name_fmt.format(user=member.display_name),
             category=category,
         )
-        # منح صاحب الروم صلاحية إدارة رومه
         await temp_channel.set_permissions(member, connect=True, view_channel=True, manage_channels=True)
         bot.temp_owners[temp_channel.id] = member.id
         await member.move_to(temp_channel)
@@ -388,6 +413,7 @@ def main():
     token = os.getenv("DISCORD_TOKEN", "").strip()
     if not token:
         raise RuntimeError("Missing DISCORD_TOKEN environment variable")
+    start_health_server()
     bot.run(token)
 
 
