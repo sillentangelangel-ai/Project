@@ -614,6 +614,7 @@ class TempVoiceBot(commands.Bot):
         super().__init__(command_prefix="-", intents=intents)
         self.config = load_config()
         self.rooms: Dict[int, RoomState] = {}
+        self.creating_users: Set[int] = set()
         self.emoji_objects: Dict[str, discord.Emoji] = {}
 
     def em_str(self, name: str, fallback: str = "") -> str:
@@ -809,38 +810,60 @@ async def on_voice_state_update(
     after: discord.VoiceState,
 ):
     hub_id = int(bot.config.get("hub_channel_id", 0))
+    guild = member.guild
 
-    if after.channel and after.channel.id == hub_id:
-        guild = member.guild
-        cat_id = int(bot.config.get("category_id", 0))
-        category = guild.get_channel(cat_id) if cat_id else after.channel.category
-        if category is not None and not isinstance(category, discord.CategoryChannel):
-            category = after.channel.category
-
-        name_fmt = bot.config.get("temp_name_format", "{user}'s Room")
-        room_name = name_fmt.format(user=member.display_name)
-        temp_channel = await guild.create_voice_channel(
-            name=room_name,
-            category=category,
-        )
-        await temp_channel.set_permissions(
-            member, connect=True, view_channel=True, manage_channels=True, send_messages=True
-        )
-        bot.rooms[temp_channel.id] = RoomState(owner_id=member.id, room_name=room_name)
-        await member.move_to(temp_channel)
-        await bot.send_create_log(guild, member, temp_channel, after.channel)
-
+    # 1. حذف الروم المؤقت فوراً إذا لم يبقَ فيه أعضاء بشريون
     if before.channel and before.channel.id in bot.rooms:
-        if len(before.channel.members) == 0:
-            state = bot.rooms.pop(before.channel.id, None)
-            channel_id = before.channel.id
-            room_name = state.room_name if state else before.channel.name
-            owner_id = state.owner_id if state else member.id
-            try:
-                await before.channel.delete(reason="Temporary voice channel empty")
-            except discord.NotFound:
-                pass
-            await bot.send_delete_log(member.guild, channel_id, room_name, owner_id)
+        before_ch = before.channel
+        if isinstance(before_ch, discord.VoiceChannel):
+            human_members = [m for m in before_ch.members if not m.bot]
+            if len(human_members) == 0:
+                state = bot.rooms.pop(before_ch.id, None)
+                channel_id = before_ch.id
+                room_name = state.room_name if state else before_ch.name
+                owner_id = state.owner_id if state else member.id
+                try:
+                    await before_ch.delete(reason="Temporary voice channel empty")
+                except (discord.NotFound, discord.Forbidden):
+                    pass
+                await bot.send_delete_log(guild, channel_id, room_name, owner_id)
+
+    # 2. إنشاء روم مؤقت جديد عند دخول قناة الهب
+    if after.channel and after.channel.id == hub_id:
+        if member.bot or member.id in bot.creating_users:
+            return
+
+        bot.creating_users.add(member.id)
+        try:
+            cat_id = int(bot.config.get("category_id", 0))
+            category = guild.get_channel(cat_id) if cat_id else after.channel.category
+            if category is not None and not isinstance(category, discord.CategoryChannel):
+                category = after.channel.category
+
+            name_fmt = bot.config.get("temp_name_format", "{user}'s Room")
+            room_name = name_fmt.format(user=member.display_name)
+            temp_channel = await guild.create_voice_channel(
+                name=room_name,
+                category=category,
+            )
+            await temp_channel.set_permissions(
+                member,
+                connect=True,
+                view_channel=True,
+                manage_channels=True,
+                send_messages=True,
+            )
+            bot.rooms[temp_channel.id] = RoomState(owner_id=member.id, room_name=room_name)
+
+            if member.voice and member.voice.channel and member.voice.channel.id == hub_id:
+                try:
+                    await member.move_to(temp_channel)
+                except (discord.HTTPException, discord.Forbidden):
+                    pass
+
+            await bot.send_create_log(guild, member, temp_channel, after.channel)
+        finally:
+            bot.creating_users.discard(member.id)
 
 
 def main():
